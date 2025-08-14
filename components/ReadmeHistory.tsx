@@ -1,21 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Readme } from "@/lib/generated/prisma";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { deleteReadme } from "@/actions/readme";
 import toast from "react-hot-toast";
-
-interface Readme {
-  id: string;
-  title: string;
-  content: string;
-  repoUrl: string;
-  repoName: string;
-  repoOwner: string;
-  createdAt: Date;
-  isLatest: boolean;
-}
 
 interface ReadmeHistoryProps {
   readmes: Readme[];
@@ -23,22 +13,38 @@ interface ReadmeHistoryProps {
 }
 
 export function ReadmeHistory({ readmes, onReadmeSelect }: ReadmeHistoryProps) {
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  // Mutation for deleting README
+  const deleteReadmeMutation = useMutation({
+    mutationFn: (readmeId: string) => deleteReadme(readmeId),
+    onSuccess: (_, deletedId) => {
+      // Update the cache by removing the deleted readme
+      queryClient.setQueryData(
+        ["user-readmes"],
+        (oldData: Readme[] | undefined) => {
+          if (!oldData) return [];
+          return oldData.filter((readme) => readme.id !== deletedId);
+        }
+      );
+
+      // Also invalidate to ensure fresh data
+      queryClient.invalidateQueries({ queryKey: ["user-readmes"] });
+
+      // If there was a latest README deleted, also invalidate the latest readme query
+      queryClient.invalidateQueries({ queryKey: ["latest-readme"] });
+
+      toast.success("README deleted successfully!");
+    },
+    onError: (error) => {
+      toast.error("Failed to delete README");
+      console.error("Delete error:", error);
+    },
+  });
 
   const handleDelete = async (readmeId: string) => {
     if (!confirm("Are you sure you want to delete this README?")) return;
-
-    setDeletingId(readmeId);
-    try {
-      await deleteReadme(readmeId);
-      toast.success("README deleted successfully!");
-      // The page will revalidate automatically due to revalidatePath in the server action
-    } catch (error) {
-      toast.error("Failed to delete README");
-      console.error("Delete error:", error);
-    } finally {
-      setDeletingId(null);
-    }
+    deleteReadmeMutation.mutate(readmeId);
   };
 
   const copyToClipboard = async (content: string) => {
@@ -117,9 +123,15 @@ export function ReadmeHistory({ readmes, onReadmeSelect }: ReadmeHistoryProps) {
                 variant="danger"
                 size="sm"
                 onClick={() => handleDelete(readme.id)}
-                disabled={deletingId === readme.id}
+                disabled={
+                  deleteReadmeMutation.isPending &&
+                  deleteReadmeMutation.variables === readme.id
+                }
               >
-                {deletingId === readme.id ? "Deleting..." : "Delete"}
+                {deleteReadmeMutation.isPending &&
+                deleteReadmeMutation.variables === readme.id
+                  ? "Deleting..."
+                  : "Delete"}
               </Button>
             </div>
           </div>

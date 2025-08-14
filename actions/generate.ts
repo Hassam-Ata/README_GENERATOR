@@ -1,23 +1,17 @@
 "use server";
 
+import axios from "axios";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { fetchRepoData, parseGitHubUrl } from "@/lib/github";
-import { getTokenUsage, useToken } from "./tokens";
 import { saveReadme } from "./readme";
 
-// Add timeout wrapper
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`Operation timed out after ${timeoutMs}ms`)), timeoutMs)
-    ),
-  ]);
-}
+// Configure axios with default timeout
+axios.defaults.timeout = 30000; // 30 seconds
 
-function cleanMarkdownContent(content: string): string {
+function cleanMarkdownContent(content: string) {
   let cleaned = content.trim();
 
+  // Remove markdown code blocks if present
   if (cleaned.startsWith("```markdown")) {
     cleaned = cleaned.replace(/^```markdown\s*/, "");
   } else if (cleaned.startsWith("```")) {
@@ -48,25 +42,31 @@ async function generateReadme(repoUrl: string) {
       );
     }
 
+    // Fetch repository data
     console.log("Fetching repository data...");
-    // Fetch repository data with timeout (30 seconds)
-    const repoData = await withTimeout(
-      fetchRepoData(parsed.owner, parsed.repo),
-      30000
-    );
+    const repoData = await fetchRepoData(parsed.owner, parsed.repo);
 
-    console.log("Generating README with AI...");
     // Initialize Gemini AI
+    console.log("Generating README with AI...");
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ 
+    const model = genAI.getGenerativeModel({
       model: "gemini-2.0-flash",
       generationConfig: {
         temperature: 0.7,
         maxOutputTokens: 4000,
-      }
+      },
     });
 
-    // Create a more concise prompt to avoid token limits
+    // Build dependencies and scripts info
+    const dependenciesInfo = repoData.packageJson?.dependencies
+      ? Object.keys(repoData.packageJson.dependencies).slice(0, 8).join(", ")
+      : "";
+
+    const scriptsInfo = repoData.packageJson?.scripts
+      ? Object.keys(repoData.packageJson.scripts).slice(0, 5).join(", ")
+      : "";
+
+    // Create prompt for README generation
     const prompt = `Generate a professional README.md for this GitHub repository:
 
 REPOSITORY: ${repoData.name}
@@ -77,10 +77,8 @@ TOPICS: ${repoData.topics.slice(0, 5).join(", ")}
 
 KEY FILES: ${repoData.fileStructure.slice(0, 10).join(", ")}
 
-${repoData.packageJson ? `
-DEPENDENCIES: ${Object.keys(repoData.packageJson.dependencies || {}).slice(0, 8).join(", ")}
-SCRIPTS: ${Object.keys(repoData.packageJson.scripts || {}).slice(0, 5).join(", ")}
-` : ""}
+${dependenciesInfo ? `DEPENDENCIES: ${dependenciesInfo}` : ""}
+${scriptsInfo ? `SCRIPTS: ${scriptsInfo}` : ""}
 
 Generate a comprehensive README with:
 1. Title & Description
@@ -91,38 +89,28 @@ Generate a comprehensive README with:
 
 Use proper Markdown. Be concise but professional.`;
 
-    // Generate content with timeout (60 seconds)
-    const result = await withTimeout(
-      model.generateContent(prompt),
-      60000
-    );
-    
-    const response = result.response;
-    const rawContent = response.text();
+    // Generate README content
+    const result = await model.generateContent(prompt);
+    const rawContent = result.response.text();
 
-    if (!rawContent || rawContent.trim().length === 0) {
+    if (!rawContent?.trim()) {
       throw new Error("AI generated empty content");
     }
 
     const generatedReadme = cleanMarkdownContent(rawContent);
 
+    // Save README to database
     console.log("Saving README to database...");
-    // Save with timeout (10 seconds)
-    const savedReadme = await withTimeout(
-      saveReadme({
-        title: `${repoData.name} - README`,
-        content: generatedReadme,
-        repoUrl: repoUrl,
-        repoName: repoData.name,
-        repoOwner: parsed.owner,
-      }),
-      10000
-    );
-
-    // Use token after success
-    await useToken();
+    const savedReadme = await saveReadme({
+      title: `${repoData.name} - README`,
+      content: generatedReadme,
+      repoUrl: repoUrl,
+      repoName: repoData.name,
+      repoOwner: parsed.owner,
+    });
 
     console.log("README generation completed successfully");
+
     return {
       success: true,
       readme: generatedReadme,
@@ -134,24 +122,34 @@ Use proper Markdown. Be concise but professional.`;
         url: repoUrl,
       },
     };
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error generating README:", error);
-    
-    // Provide more specific error messages
-    if (error instanceof Error) {
-      if (error.message.includes('timed out')) {
-        throw new Error("Request timed out. Please try again with a smaller repository.");
-      }
-      if (error.message.includes('API key')) {
-        throw new Error("AI service configuration error. Please contact support.");
-      }
-      if (error.message.includes('not found')) {
-        throw new Error("Repository not found or is private.");
-      }
-      throw new Error(error.message);
+
+    // Handle specific error types
+    const errorMessage = error.message;
+
+    if (
+      errorMessage.includes("timeout") ||
+      errorMessage.includes("ECONNABORTED")
+    ) {
+      throw new Error(
+        "Request timed out. Please try again with a smaller repository."
+      );
     }
-    
-    throw new Error("Failed to generate README. Please try again.");
+
+    if (errorMessage.includes("API key")) {
+      throw new Error(
+        "AI service configuration error. Please contact support."
+      );
+    }
+
+    if (errorMessage.includes("not found")) {
+      throw new Error("Repository not found or is private.");
+    }
+
+    throw new Error(
+      errorMessage || "Failed to generate README. Please try again."
+    );
   }
 }
 

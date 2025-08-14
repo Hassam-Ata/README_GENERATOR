@@ -1,41 +1,28 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Readme } from "@/lib/generated/prisma";
 
 import { getUserReadmes } from "@/actions/readme";
 import { ReadmeEditor } from "@/components/ReadmeEditor";
 import { ReadmeHistory } from "@/components/ReadmeHistory";
 
-interface Readme {
-  id: string;
-  title: string;
-  content: string;
-  repoUrl: string;
-  repoName: string;
-  repoOwner: string;
-  createdAt: Date;
-  isLatest: boolean;
-}
-
 export default function MyReadmesPage() {
-  const [readmes, setReadmes] = useState<Readme[]>([]);
   const [selectedReadme, setSelectedReadme] = useState<Readme | null>(null);
-  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    async function loadReadmes() {
-      try {
-        const userReadmes = await getUserReadmes();
-        setReadmes(userReadmes);
-      } catch (error) {
-        console.error("Error loading readmes:", error);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    loadReadmes();
-  }, []);
+  // Query for fetching user's READMEs
+  const {
+    data: readmes = [],
+    isLoading: loading,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["user-readmes"],
+    queryFn: getUserReadmes,
+    staleTime: 1000 * 60 * 2, // Consider data fresh for 2 minutes
+    retry: 1,
+  });
 
   const handleReadmeSelect = (readme: Readme) => {
     setSelectedReadme(readme);
@@ -43,14 +30,36 @@ export default function MyReadmesPage() {
 
   const handleBackToList = () => {
     setSelectedReadme(null);
-    // Reload readmes to get fresh data
-    window.location.reload();
+    // Refetch readmes to get fresh data instead of page reload
+    refetch();
+  };
+
+  const handleSave = () => {
+    // Refetch readmes after save
+    refetch();
+    setSelectedReadme(null);
   };
 
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center">
+          <div className="text-red-500 mb-4">Error loading READMEs</div>
+          <button
+            onClick={() => refetch()}
+            className="bg-white text-black px-4 py-2 rounded hover:bg-gray-100"
+          >
+            Try Again
+          </button>
+        </div>
       </div>
     );
   }
@@ -83,7 +92,7 @@ export default function MyReadmesPage() {
             owner: selectedReadme.repoOwner,
             url: selectedReadme.repoUrl,
           }}
-          onSave={handleBackToList}
+          onSave={handleSave}
         />
       ) : (
         <ReadmeHistory readmes={readmes} onReadmeSelect={handleReadmeSelect} />

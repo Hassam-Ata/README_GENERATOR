@@ -1,5 +1,6 @@
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
+import { dark } from "@clerk/themes";
 import { Toaster } from "react-hot-toast";
 import type { Metadata } from "next";
 import QueryProvider from "@/utils/providers/QueryProvider";
@@ -16,7 +17,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <ClerkProvider>
+    <ClerkProvider
+      appearance={{
+        baseTheme: dark,
+      }}
+    >
       <html lang="en">
         <body className="bg-black text-white antialiased">
           <QueryProvider>{children}</QueryProvider>
